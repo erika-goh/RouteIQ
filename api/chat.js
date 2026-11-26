@@ -16,8 +16,10 @@
 // Primary + fallback Gemini models (Google Generative Language API names).
 // gemini-flash-latest auto-tracks the current GA flash model. Override with
 // GEMINI_MODEL. gemini-3.5-flash is the pinned fallback if the primary 404s.
-const PRIMARY_MODEL = process.env.GEMINI_MODEL || "gemini-flash-latest";
-const FALLBACK_MODELS = ["gemini-3.5-flash"];
+// gemini-flash-latest was hanging until the function timed out, so the pinned
+// model goes first and the alias is only a fallback.
+const PRIMARY_MODEL = process.env.GEMINI_MODEL || "gemini-3.5-flash";
+const FALLBACK_MODELS = ["gemini-flash-latest"].filter((m) => m !== PRIMARY_MODEL);
 
 const MAX_PROMPT_CHARS = 8000;
 // Per-model call limit; primary + one fallback stays under maxDuration (30s).
