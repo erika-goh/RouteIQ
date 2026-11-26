@@ -20,6 +20,8 @@ const PRIMARY_MODEL = process.env.GEMINI_MODEL || "gemini-flash-latest";
 const FALLBACK_MODELS = ["gemini-3.5-flash"];
 
 const MAX_PROMPT_CHARS = 8000;
+// Per-model call limit; primary + one fallback stays under maxDuration (30s).
+const CALL_TIMEOUT_MS = 12000;
 
 // Best-effort in-memory sliding-window limiter. NOTE: serverless instances are
 // ephemeral and not shared, so this only throttles bursts hitting a warm
@@ -132,11 +134,24 @@ module.exports = async (req, res) => {
         : {}),
     };
 
-    const resp = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
-      body: JSON.stringify(requestBody),
-    });
+    // Bound each call so a slow/hung upstream returns a real error instead of
+    // the whole function hitting Vercel's 30s FUNCTION_INVOCATION_TIMEOUT.
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), CALL_TIMEOUT_MS);
+    let resp;
+    try {
+      resp = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
+        body: JSON.stringify(requestBody),
+        signal: ctrl.signal,
+      });
+    } catch (err) {
+      const timedOut = err && err.name === "AbortError";
+      return { status: timedOut ? 504 : 502, detail: timedOut ? `${model} timed out` : String(err && err.message) };
+    } finally {
+      clearTimeout(timer);
+    }
 
     if (!resp.ok) {
       let detail = "";
@@ -164,7 +179,7 @@ module.exports = async (req, res) => {
   try {
     let result = await callGemini(PRIMARY_MODEL);
     // Retry once on a fallback model if the primary is missing/unavailable.
-    if (!result.reply && (result.status === 404 || result.status === 503)) {
+    if (!result.reply && [404, 503, 504].includes(result.status)) {
       for (const fb of FALLBACK_MODELS) {
         result = await callGemini(fb);
         if (result.reply) break;
@@ -176,11 +191,13 @@ module.exports = async (req, res) => {
     }
 
     const code = result.status || 502;
-    if (code === 429 || code === 503) {
-      return res.status(code).json({ error: "AI temporarily unavailable" });
-    }
     console.error("Gemini request failed:", code, result.detail || "");
-    return res.status(502).json({ error: "Upstream AI error" });
+    // Pass Google's own message through (it never contains the key) so a bad
+    // key / disabled API / unknown model is diagnosable from the browser.
+    if (code === 429 || code === 503) {
+      return res.status(code).json({ error: "AI temporarily unavailable", upstreamStatus: code, detail: result.detail || "" });
+    }
+    return res.status(502).json({ error: "Upstream AI error", upstreamStatus: code, detail: result.detail || "" });
   } catch (err) {
     console.error("Gemini request threw:", err && err.message ? err.message : err);
     return res.status(502).json({ error: "Upstream AI error" });
