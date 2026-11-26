@@ -152,6 +152,9 @@ async function resolvePlace(kind, text) {
 }
 
 function stopChips(latlng, onStation) {
+  // Outside the GO network (SF, anywhere in the US…) a "nearby GO stop" is
+  // thousands of km away — offer none and plan door-to-door instead.
+  if (typeof isInGoArea === "function" && !isInGoArea(latlng)) return [];
   return findNearbyStations(latlng, 4).map((st) => ({
     label: st.name,
     sub: `${(st.distance / 1000).toFixed(1)} km away`,
@@ -167,6 +170,16 @@ async function pickOrigin() {
   // If the origin is already an explicit GO station, take it as-is.
   if (place?.station) {
     await chooseOrigin({ kind: "station", value: place.station.code, label: place.station.name });
+    return;
+  }
+
+  // Not near any GO stop: just use the place itself, no stop picking needed.
+  if (place?.latlng && typeof isInGoArea === "function" && !isInGoArea(place.latlng)) {
+    await chooseOrigin(
+      tripPicker.originKind === "current" || !tripPicker.originText
+        ? { kind: "current", value: "", label: "Current location" }
+        : { kind: "custom", value: tripPicker.originText, label: place.label },
+    );
     return;
   }
 
@@ -216,6 +229,11 @@ async function pickDestination() {
     return;
   }
 
+  if (place?.latlng && tripPicker.destText && typeof isInGoArea === "function" && !isInGoArea(place.latlng)) {
+    await chooseDestination({ kind: "custom", value: tripPicker.destText, label: place.label });
+    return;
+  }
+
   const chips = [];
   if (place?.latlng) {
     chips.push(
@@ -236,7 +254,7 @@ async function pickDestination() {
   if (!chips.length) {
     addAIMessage(
       "assistant",
-      "Where are you heading? Tell me an address or a GO station.",
+      "Where are you heading? Tell me an address, a place, or a GO station.",
     );
     return;
   }
@@ -352,8 +370,18 @@ async function runTripSearch() {
   if (!routes.length) {
     addAIMessage(
       "assistant",
-      "I couldn't find GO options for that trip yet. You can adjust the stops or time on the left, or try nearby stations.",
+      "I couldn't find options for that trip yet. You can adjust the places or time on the left and try again.",
     );
+    return;
+  }
+
+  // Door-to-door trip outside the GO network: no GO bus to "catch" — just
+  // summarise the selected option (its leave-by alert is already shown).
+  if (routes[0].direct) {
+    const best = routes[activeRouteIndex ?? 0] || routes[0];
+    if (typeof directTripSummary === "function") {
+      addAIMessage("assistant", directTripSummary(best));
+    }
     return;
   }
 

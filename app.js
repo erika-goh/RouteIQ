@@ -1,5 +1,5 @@
 // RouteIQ Main Application — free OpenStreetMap stack
-// Map:      Leaflet + CARTO/OSM tiles (no key, no billing)
+// Map:      Leaflet + OpenStreetMap tiles (no key, no billing)
 // Routing:  OSRM (FOSSGIS public instances, no key)
 // Search:   Photon geocoder (no key)
 let map, routeLayer, stationsLayer, poiLayer;
@@ -137,19 +137,16 @@ function initMap() {
     12,
   );
 
-  // Detailed CARTO "Voyager" tiles (buildings, POIs, transit) rendered dark via
-  // a CSS filter on the tile pane, so the map keeps its black/purple colorway
-  // but shows far more detail than the minimal dark_all basemap.
-  L.tileLayer(
-    "https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png",
-    {
-      attribution:
-        '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/">CARTO</a>',
-      subdomains: "abcd",
-      maxZoom: 20,
-      className: "riq-dark-tiles",
-    },
-  ).addTo(map);
+  // OpenStreetMap's standard tiles, rendered dark via a CSS filter on the tile
+  // pane so the map keeps its black/purple colourway. CARTO's basemaps used to
+  // be keyless but now serve "API KEY REQUIRED" placeholder tiles, which left
+  // the map blank; OSM's own tile server still needs no key (attribution only).
+  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    attribution:
+      '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+    maxZoom: 19,
+    className: "riq-dark-tiles",
+  }).addTo(map);
 
   mapReady = true;
 
@@ -431,6 +428,17 @@ function setStationDestination() {
 }
 
 /* ---------------- Photon autocomplete ---------------- */
+// Bias search results toward where the user actually is (their origin, else the
+// map view) rather than always Toronto, so "Main St" from San Francisco finds
+// the San Francisco one.
+function searchBiasParams() {
+  const c =
+    currentLocation ||
+    (map && typeof map.getCenter === "function" ? map.getCenter() : null);
+  if (!c) return "&lat=43.65&lon=-79.38";
+  return `&lat=${c.lat.toFixed(4)}&lon=${c.lng.toFixed(4)}`;
+}
+
 function formatPhoton(feature) {
   const p = feature.properties || {};
   const parts = [p.name, p.street, p.city, p.state].filter(Boolean);
@@ -496,7 +504,7 @@ function attachAutocomplete(inputEl, onSelect) {
     timer = setTimeout(async () => {
       try {
         const res = await fetch(
-          `${PHOTON_URL}?q=${encodeURIComponent(q)}&limit=5&lang=en&lat=43.65&lon=-79.38`,
+          `${PHOTON_URL}?q=${encodeURIComponent(q)}&limit=5&lang=en${searchBiasParams()}`,
         );
         if (!res.ok) return;
         const data = await res.json();
@@ -538,6 +546,14 @@ function attachAutocomplete(inputEl, onSelect) {
 
 /* ---------------- Route finding ---------------- */
 async function findRoutes() {
+  // "Current Location" is the default origin — fetch it on demand rather than
+  // failing because the user didn't press "Use Current Location" first.
+  const originType = document.querySelector('input[name="origin-type"]:checked')?.value;
+  if (!currentLocation && originType === "location") {
+    showLoading(true);
+    await getCurrentLocationAsync();
+    showLoading(false);
+  }
   if (!currentLocation) {
     addAlert("warning", "Missing Origin", "Please set your origin location.");
     return;
@@ -562,213 +578,32 @@ async function findRoutes() {
   const selectedMode = document.getElementById("travel-mode").value;
 
   try {
-    const destType = document.querySelector(
-      'input[name="dest-type"]:checked',
-    ).value;
-
-    // Build a list of genuinely different "legs to a station":
-    //  - custom destination  -> every travel mode to the nearest station, plus
-    //    a couple of alternative nearby stations, so options differ by BOTH mode
-    //    and station (not five identical "walk" cards).
-    //  - station destination -> that one station, but with each travel mode,
-    //    so the options actually differ (and rank by duration).
-    const legs = [];
-    if (destType === "station") {
-      const destSelect = document.getElementById("destination-input");
-      let destStation = null;
-      if (destSelect && destSelect.selectedIndex > 0) {
-        const selectedOption = destSelect.options[destSelect.selectedIndex];
-        destStation = CONFIG.GO_TRANSIT_STATIONS.find(
-          (s) => s.code === selectedOption.value,
-        );
-      }
-      if (destStation) {
-        // Non-transit: go straight to the destination station in that mode.
-        ["WALKING", "BICYCLING", "DRIVING"].forEach((mode) => {
-          legs.push({ station: destStation, mode, needsBusLeg: false });
-        });
-        // Transit: drive/Uber to the nearest BOARDING station (access leg), then
-        // take the transit system onward to the destination station. Pick the
-        // station nearest the ORIGIN (which is the origin's own station if it is
-        // one — a walk-up, so the drive leg is ~0), never the destination itself.
-        const board = findNearbyStations(currentLocation, 5).find(
-          (s) => s.code !== destStation.code,
-        );
-        if (board) {
-          legs.push({
-            station: board,
-            accessMode: "DRIVING",
-            displayMode: "TRANSIT",
-            needsBusLeg: true,
-            transitTarget: L.latLng(destStation.lat, destStation.lng),
-          });
-        } else {
-          // Origin is already at/adjacent to the destination station.
-          legs.push({ station: destStation, mode: "TRANSIT", needsBusLeg: false });
-        }
-      }
-    } else {
-      // Skip the origin's own station if the origin IS a station.
-      const nearby = findNearbyStations(currentLocation, 4).filter(
-        (s) =>
-          !originLocationFromStation ||
-          s.code !== originLocationFromStation.code,
-      );
-      const nearest = nearby[0];
-      if (nearest) {
-        // Nearest station: offer walk/bike/drive to it, so cards differ by mode.
-        ["WALKING", "BICYCLING", "DRIVING"].forEach((mode) => {
-          legs.push({ station: nearest, mode, needsBusLeg: true });
-        });
-        // Transit: the access leg to the boarding station is a drive/Uber.
-        legs.push({
-          station: nearest,
-          accessMode: "DRIVING",
-          displayMode: "TRANSIT",
-          needsBusLeg: true,
-        });
-      }
-      // A couple of alternative stations (in the selected mode) for variety.
-      nearby.slice(1, 3).forEach((station) => {
-        const isTransit = selectedMode === "TRANSIT";
-        legs.push({
-          station,
-          accessMode: isTransit ? "DRIVING" : selectedMode,
-          displayMode: selectedMode,
-          needsBusLeg: true,
-        });
-      });
-    }
-
-    if (legs.length === 0) {
-      addAlert("warning", "No Stations", "Could not find suitable GO Transit stations.");
-      showLoading(false);
-      return;
-    }
-
     // Plan against the TRIP's time, not the moment the search happens to run.
     const arrivalField = document.getElementById("arrival-time").value;
     const plannedArrivalMin = /^\d{1,2}:\d{2}$/.test(arrivalField)
       ? hhmmToMin(arrivalField)
       : null;
 
-    // Fetch REAL live departures once per unique station (parallel), then reuse.
-    const uniqueCodes = [...new Set(legs.map((l) => l.station.code))];
-    const liveSchedules = {};
-    await Promise.all(
-      uniqueCodes.map(async (code) => {
-        liveSchedules[code] = await goTransitService.getNextService(code);
-      }),
-    );
-
-    for (const leg of legs) {
-      // accessMode routes the leg TO the station; displayMode is what the card
-      // shows (for TRANSIT the access leg is a drive/Uber, shown separately).
-      const accessMode = leg.accessMode || leg.mode;
-      const effMode = leg.displayMode || leg.mode;
-      const stationLocation = L.latLng(leg.station.lat, leg.station.lng);
-      const routeToStation = await getDirections(
-        currentLocation,
-        stationLocation,
-        accessMode,
+    // Outside the GO network (e.g. San Francisco or anywhere in the US) the
+    // GO-station flow can't produce a real trip, so plan door-to-door instead:
+    // walk / bike / drive via OSRM plus real local transit (direct-trip.js).
+    if (
+      typeof shouldPlanDirect === "function" &&
+      shouldPlanDirect(currentLocation, destinationLocation)
+    ) {
+      routes.push(
+        ...(await buildDirectRoutes(
+          currentLocation,
+          destinationLocation,
+          selectedMode,
+          plannedArrivalMin,
+        )),
       );
-      if (!routeToStation) continue;
-
-      let routeFromStation = null;
-      if (leg.needsBusLeg) {
-        routeFromStation = await getDirections(
-          stationLocation,
-          leg.transitTarget || destinationLocation,
-          "TRANSIT",
-        );
-        if (!routeFromStation) continue;
-      }
-
-      // Reject access legs that are absurd for the mode — a 15 km "walk to the
-      // station" (or a 50 h one from outside the GO area) is not a real option
-      // and it poisons the ranking and the leave-by advice.
-      if (
-        (effMode === "WALKING" || effMode === "BICYCLING") &&
-        routeToStation.duration > MAX_ACTIVE_ACCESS_MIN
-      ) {
-        continue;
-      }
-
-      const accessKm = goTransitService.parseDistance(routeToStation.distance);
-      const transitKm = routeFromStation
-        ? goTransitService.parseDistance(routeFromStation.distance)
-        : 0;
-      // Whole-journey figure: scoring only the access leg reported 0 kg saved
-      // for transit options that board at the origin's own station.
-      const co2 = goTransitService.calculateJourneyCO2Savings(
-        accessKm,
-        transitKm,
-        effMode,
-      );
-      const totalKm = accessKm + transitKm;
-
-      // Decide peak from the window this trip actually occupies, using the
-      // free-flow estimate to locate it, then inflate the road legs. The
-      // adjusted durations are what get stored, so ranking, "leave by" and the
-      // arrival estimate all move with congestion instead of a label doing
-      // nothing.
-      const freeFlowMin =
-        routeToStation.duration + (routeFromStation?.duration || 0);
-      const { startMin, endMin } = tripWindowMinutes(
-        plannedArrivalMin,
-        freeFlowMin,
-      );
-      const peak = overlapsPeak(startMin, endMin);
-
-      if (peak) {
-        const accessFactor = PEAK_DELAY_FACTOR[accessMode] ?? 1;
-        if (accessFactor !== 1) {
-          routeToStation.freeFlowDuration = routeToStation.duration;
-          routeToStation.duration = Math.max(
-            1,
-            Math.round(routeToStation.duration * accessFactor),
-          );
-        }
-        if (routeFromStation) {
-          routeFromStation.freeFlowDuration = routeFromStation.duration;
-          routeFromStation.duration = Math.max(
-            1,
-            Math.round(routeFromStation.duration * PEAK_DELAY_FACTOR.TRANSIT),
-          );
-        }
-      }
-
-      // Driving is most affected by peak-hour congestion; active modes least.
-      let traffic = "low";
-      if (peak) {
-        if (effMode === "DRIVING") traffic = "heavy";
-        else if (effMode === "TRANSIT") traffic = "medium";
-      }
-
-      // Real GO departures when available; bundled schedule as fallback.
-      const live = liveSchedules[leg.station.code];
-      const schedule =
-        live && live.length ? live : getBusSchedule(leg.station.name);
-      const busTime = schedule[0] || "—";
-      const totalDuration =
-        routeToStation.duration + (routeFromStation?.duration || 0) + 5;
-
-      routes.push({
-        toStation: routeToStation,
-        fromStation: routeFromStation,
-        goTransitData: null,
-        station: leg.station,
-        busTime: busTime,
-        schedule: schedule,
-        isLive: !!(live && live.length),
-        travelMode: effMode,
-        totalDuration: totalDuration,
-        totalKm: totalKm,
-        peak: peak,
-        summary: `${effMode} to ${leg.station.name} (${routeToStation.distance}) • Bus at ${busTime}`,
-        co2: co2,
-        traffic: traffic,
-      });
+    } else if (
+      (await buildGoRoutes(selectedMode, plannedArrivalMin)) === false
+    ) {
+      showLoading(false);
+      return;
     }
 
     if (routes.length > 0) {
@@ -777,7 +612,7 @@ async function findRoutes() {
       const uniqueRoutes = [];
       const seen = new Set();
       for (const route of routes) {
-        const key = `${route.station.code}-${route.travelMode}`;
+        const key = route.key || `${route.station.code}-${route.travelMode}`;
         if (!seen.has(key)) {
           seen.add(key);
           uniqueRoutes.push(route);
@@ -823,6 +658,212 @@ async function findRoutes() {
     console.error("Route finding error:", error);
     addAlert("error", "Error", "An error occurred while finding routes.");
     showLoading(false);
+  }
+}
+
+// GO-network options: get to a GO station (walk / bike / drive), then ride GO.
+// Pushes into the shared `routes` array; returns false when no station fits.
+async function buildGoRoutes(selectedMode, plannedArrivalMin) {
+  const destType = document.querySelector(
+    'input[name="dest-type"]:checked',
+  ).value;
+
+  // Build a list of genuinely different "legs to a station":
+  //  - custom destination  -> every travel mode to the nearest station, plus
+  //    a couple of alternative nearby stations, so options differ by BOTH mode
+  //    and station (not five identical "walk" cards).
+  //  - station destination -> that one station, but with each travel mode,
+  //    so the options actually differ (and rank by duration).
+  const legs = [];
+  if (destType === "station") {
+    const destSelect = document.getElementById("destination-input");
+    let destStation = null;
+    if (destSelect && destSelect.selectedIndex > 0) {
+      const selectedOption = destSelect.options[destSelect.selectedIndex];
+      destStation = CONFIG.GO_TRANSIT_STATIONS.find(
+        (s) => s.code === selectedOption.value,
+      );
+    }
+    if (destStation) {
+      // Non-transit: go straight to the destination station in that mode.
+      ["WALKING", "BICYCLING", "DRIVING"].forEach((mode) => {
+        legs.push({ station: destStation, mode, needsBusLeg: false });
+      });
+      // Transit: drive/Uber to the nearest BOARDING station (access leg), then
+      // take the transit system onward to the destination station. Pick the
+      // station nearest the ORIGIN (which is the origin's own station if it is
+      // one — a walk-up, so the drive leg is ~0), never the destination itself.
+      const board = findNearbyStations(currentLocation, 5).find(
+        (s) => s.code !== destStation.code,
+      );
+      if (board) {
+        legs.push({
+          station: board,
+          accessMode: "DRIVING",
+          displayMode: "TRANSIT",
+          needsBusLeg: true,
+          transitTarget: L.latLng(destStation.lat, destStation.lng),
+        });
+      } else {
+        // Origin is already at/adjacent to the destination station.
+        legs.push({ station: destStation, mode: "TRANSIT", needsBusLeg: false });
+      }
+    }
+  } else {
+    // Skip the origin's own station if the origin IS a station.
+    const nearby = findNearbyStations(currentLocation, 4).filter(
+      (s) =>
+        !originLocationFromStation ||
+        s.code !== originLocationFromStation.code,
+    );
+    const nearest = nearby[0];
+    if (nearest) {
+      // Nearest station: offer walk/bike/drive to it, so cards differ by mode.
+      ["WALKING", "BICYCLING", "DRIVING"].forEach((mode) => {
+        legs.push({ station: nearest, mode, needsBusLeg: true });
+      });
+      // Transit: the access leg to the boarding station is a drive/Uber.
+      legs.push({
+        station: nearest,
+        accessMode: "DRIVING",
+        displayMode: "TRANSIT",
+        needsBusLeg: true,
+      });
+    }
+    // A couple of alternative stations (in the selected mode) for variety.
+    nearby.slice(1, 3).forEach((station) => {
+      const isTransit = selectedMode === "TRANSIT";
+      legs.push({
+        station,
+        accessMode: isTransit ? "DRIVING" : selectedMode,
+        displayMode: selectedMode,
+        needsBusLeg: true,
+      });
+    });
+  }
+
+  if (legs.length === 0) {
+    addAlert("warning", "No Stations", "Could not find suitable GO Transit stations.");
+    return false;
+  }
+
+  // Fetch REAL live departures once per unique station (parallel), then reuse.
+  const uniqueCodes = [...new Set(legs.map((l) => l.station.code))];
+  const liveSchedules = {};
+  await Promise.all(
+    uniqueCodes.map(async (code) => {
+      liveSchedules[code] = await goTransitService.getNextService(code);
+    }),
+  );
+
+  for (const leg of legs) {
+    // accessMode routes the leg TO the station; displayMode is what the card
+    // shows (for TRANSIT the access leg is a drive/Uber, shown separately).
+    const accessMode = leg.accessMode || leg.mode;
+    const effMode = leg.displayMode || leg.mode;
+    const stationLocation = L.latLng(leg.station.lat, leg.station.lng);
+    const routeToStation = await getDirections(
+      currentLocation,
+      stationLocation,
+      accessMode,
+    );
+    if (!routeToStation) continue;
+
+    let routeFromStation = null;
+    if (leg.needsBusLeg) {
+      routeFromStation = await getDirections(
+        stationLocation,
+        leg.transitTarget || destinationLocation,
+        "TRANSIT",
+      );
+      if (!routeFromStation) continue;
+    }
+
+    // Reject access legs that are absurd for the mode — a 15 km "walk to the
+    // station" (or a 50 h one from outside the GO area) is not a real option
+    // and it poisons the ranking and the leave-by advice.
+    if (
+      (effMode === "WALKING" || effMode === "BICYCLING") &&
+      routeToStation.duration > MAX_ACTIVE_ACCESS_MIN
+    ) {
+      continue;
+    }
+
+    const accessKm = goTransitService.parseDistance(routeToStation.distance);
+    const transitKm = routeFromStation
+      ? goTransitService.parseDistance(routeFromStation.distance)
+      : 0;
+    // Whole-journey figure: scoring only the access leg reported 0 kg saved
+    // for transit options that board at the origin's own station.
+    const co2 = goTransitService.calculateJourneyCO2Savings(
+      accessKm,
+      transitKm,
+      effMode,
+    );
+    const totalKm = accessKm + transitKm;
+
+    // Decide peak from the window this trip actually occupies, using the
+    // free-flow estimate to locate it, then inflate the road legs. The
+    // adjusted durations are what get stored, so ranking, "leave by" and the
+    // arrival estimate all move with congestion instead of a label doing
+    // nothing.
+    const freeFlowMin =
+      routeToStation.duration + (routeFromStation?.duration || 0);
+    const { startMin, endMin } = tripWindowMinutes(
+      plannedArrivalMin,
+      freeFlowMin,
+    );
+    const peak = overlapsPeak(startMin, endMin);
+
+    if (peak) {
+      const accessFactor = PEAK_DELAY_FACTOR[accessMode] ?? 1;
+      if (accessFactor !== 1) {
+        routeToStation.freeFlowDuration = routeToStation.duration;
+        routeToStation.duration = Math.max(
+          1,
+          Math.round(routeToStation.duration * accessFactor),
+        );
+      }
+      if (routeFromStation) {
+        routeFromStation.freeFlowDuration = routeFromStation.duration;
+        routeFromStation.duration = Math.max(
+          1,
+          Math.round(routeFromStation.duration * PEAK_DELAY_FACTOR.TRANSIT),
+        );
+      }
+    }
+
+    // Driving is most affected by peak-hour congestion; active modes least.
+    let traffic = "low";
+    if (peak) {
+      if (effMode === "DRIVING") traffic = "heavy";
+      else if (effMode === "TRANSIT") traffic = "medium";
+    }
+
+    // Real GO departures when available; bundled schedule as fallback.
+    const live = liveSchedules[leg.station.code];
+    const schedule =
+      live && live.length ? live : getBusSchedule(leg.station.name);
+    const busTime = schedule[0] || "—";
+    const totalDuration =
+      routeToStation.duration + (routeFromStation?.duration || 0) + 5;
+
+    routes.push({
+      toStation: routeToStation,
+      fromStation: routeFromStation,
+      goTransitData: null,
+      station: leg.station,
+      busTime: busTime,
+      schedule: schedule,
+      isLive: !!(live && live.length),
+      travelMode: effMode,
+      totalDuration: totalDuration,
+      totalKm: totalKm,
+      peak: peak,
+      summary: `${effMode} to ${leg.station.name} (${routeToStation.distance}) • Bus at ${busTime}`,
+      co2: co2,
+      traffic: traffic,
+    });
   }
 }
 
@@ -931,8 +972,10 @@ function displayRoutes() {
     if (r.totalDuration < displayed[fastestIndex].totalDuration) fastestIndex = i;
   });
 
+  // GO fares / the student PRESTO toggle only mean something on the GO network.
+  const anyGo = displayed.some((r) => !r.direct);
   container.innerHTML =
-    renderStudentToggle() +
+    (anyGo ? renderStudentToggle() : "") +
     displayed
       .map((route, index) => {
         const mode =
@@ -940,7 +983,7 @@ function displayRoutes() {
           CONFIG.TRAVEL_MODES[0];
         const isZeroCO2 = mode.zeroCO2 || false;
         const co2Value = route.co2 || 0;
-        const cost = estimateTripCost(route);
+        const cost = route.direct ? null : estimateTripCost(route);
 
       return `
         <div class="route-card ${index === 0 ? "active" : ""}" data-index="${index}">
@@ -978,15 +1021,19 @@ function displayRoutes() {
             <div class="route-detail">
               <div class="route-detail-icon">🚌</div>
               <div>
-                <div class="route-detail-label">Departure</div>
+                <div class="route-detail-label">${route.direct ? "Leave" : "Departure"}</div>
                 <div class="route-detail-value">${route.busTime}</div>
               </div>
             </div>
             <div class="route-detail">
               <div class="route-detail-icon">🚉</div>
               <div>
-                <div class="route-detail-label">Station</div>
-                <div class="route-detail-value">${route.station.name.split(" ")[0]}</div>
+                <div class="route-detail-label">${route.direct ? "Via" : "Station"}</div>
+                <div class="route-detail-value">${
+                  route.direct
+                    ? escapeHtml(route.lines ? route.lines.join(" → ") : "Direct")
+                    : route.station.name.split(" ")[0]
+                }</div>
               </div>
             </div>
           </div>
@@ -1014,7 +1061,9 @@ function displayRoutes() {
             }
           </div>
 
-          <div class="route-cost">
+          ${
+            cost
+              ? `<div class="route-cost">
             <div class="route-cost-fare">
               <span class="route-cost-label">GO fare${studentFare ? " · student" : ""}</span>
               <span class="route-cost-value">~$${cost.fare.toFixed(2)}<span class="route-cost-est"> est.</span></span>
@@ -1026,7 +1075,11 @@ function displayRoutes() {
                   ? `<div class="route-cost-save">TTC connection free (One Fare)</div>`
                   : ""
             }
-          </div>
+          </div>`
+              : route.agencies && route.agencies.length
+                ? `<div class="route-cost"><div class="route-cost-fare"><span class="route-cost-label">Operated by</span><span class="route-cost-value" style="font-size:0.75rem">${escapeHtml(route.agencies.join(", "))}</span></div></div>`
+                : ""
+          }
 
           <button class="route-start-button" onclick="startRoute(${index})">
             ${index === activeRouteIndex && isNavigating ? "Navigating…" : "Start Route →"}
@@ -1048,6 +1101,10 @@ function displayRoutes() {
 
 function drawRoute(route) {
   if (routeLayer) routeLayer.remove();
+  if (route.direct && typeof drawDirectRoute === "function") {
+    drawDirectRoute(route);
+    return;
+  }
 
   const modeDef =
     CONFIG.TRAVEL_MODES.find((m) => m.value === route.travelMode) ||
@@ -1198,7 +1255,11 @@ function startRoute(index) {
     route.travelMode.slice(1).toLowerCase();
 
   let alertMessage = `${travelMode} to ${route.station.name} • Depart at ${route.busTime} • Duration: ${route.totalDuration} min`;
-  if (stepCount > 0) {
+  if (route.direct) {
+    alertMessage = route.lines
+      ? `Transit (${route.lines.join(" → ")}) to ${route.station.name} • Leave at ${route.busTime} • ${humanMinutes(route.totalDuration)}. Route highlighted on the map.`
+      : `${travelMode} to ${route.station.name} • ${humanMinutes(route.totalDuration)}. Route highlighted on the map.`;
+  } else if (stepCount > 0) {
     alertMessage = `Follow ${stepCount} steps to ${route.station.name}. Route highlighted on the map.`;
   }
   addAlert("info", "Navigation Active", alertMessage);
@@ -1217,6 +1278,17 @@ function selectRoute(index) {
   });
 
   drawRoute(route);
+
+  // Door-to-door trips (outside the GO network) have no GO stop, schedule or
+  // Metrolinx alerts — just a "leave by / arrive around" instruction.
+  if (route.direct) {
+    currentBusSchedule = [];
+    selectedBusTime = null;
+    document.getElementById("bus-section").style.display = "none";
+    clearServiceAlerts();
+    directPlanAlert(route);
+    return;
+  }
 
   // Use the schedule captured for this route (real GO departures when the API
   // returned them, otherwise the bundled fallback).
@@ -1413,6 +1485,10 @@ function calculateTimeDiff(time) {
 }
 
 function calculateLeaveTime(route) {
+  if (route && route.direct) {
+    directPlanAlert(route);
+    return;
+  }
   if (!selectedBusTime) selectedBusTime = currentBusSchedule[0];
   if (!selectedBusTime) return;
 
@@ -1451,6 +1527,7 @@ function handleTravelModeChange() {
 function updateBusSchedule() {
   if (routes.length > 0 && activeRouteIndex !== null) {
     const route = routes[activeRouteIndex];
+    if (route.direct) return; // no GO schedule for door-to-door trips
     currentBusSchedule = route.schedule || getBusSchedule(route.station.name);
     displayBusSchedule();
   }
@@ -1511,6 +1588,9 @@ function buildAIContext() {
   if (routes.length > 0) {
     routeDetails = routes
       .map((r, i) => {
+        if (r.direct) {
+          return `${i + 1}. ${r.travelMode} door-to-door to ${r.station.name} (${r.totalKm.toFixed(1)} km)${r.lines ? ` • Lines: ${r.lines.join(" → ")}${r.agencies?.length ? ` (${r.agencies.join(", ")})` : ""}` : ""} • Leave: ${r.busTime} • Duration: ${r.totalDuration} min • Traffic: ${r.traffic} • CO2 saved: ${r.co2.toFixed(1)}kg`;
+        }
         // Include the SAME estimated fare the route card shows, so the assistant
         // answers cost questions from the app's own numbers instead of refusing
         // (or worse, guessing). estimateTripCost already honours the student
@@ -1558,7 +1638,7 @@ function buildAIContext() {
     studentFare: studentFare,
     // Structured fares so the OFFLINE fallback can compose a tidy answer instead
     // of echoing the full route lines (which read as a raw data dump in chat).
-    fares: routes.map((r) => {
+    fares: routes.filter((r) => !r.direct).map((r) => {
       const c = estimateTripCost(r);
       return {
         mode: r.travelMode,
@@ -1572,7 +1652,9 @@ function buildAIContext() {
     }),
     // How the fares above were derived, so the assistant can explain them and
     // flag them as estimates rather than quoting them as official prices.
-    fareInfo: routes.length
+    fareInfo: routes.length && routes.every((r) => r.direct)
+      ? "This trip is outside the GO Transit network, so RouteIQ has no fare estimate. Transit fares are set by the local agency listed on each option — tell the user to check that agency's site."
+      : routes.length
       ? `Fares are ESTIMATES from RouteIQ's model (~$${CONFIG.FARE_MODEL.estBaseFare.toFixed(2)} base covering ${CONFIG.FARE_MODEL.baseDistanceKm} km, then ~$${CONFIG.FARE_MODEL.estPerKm.toFixed(2)}/km), not official Metrolinx prices. Student fare toggle is currently ${studentFare ? "ON (40% PRESTO post-secondary discount applied)" : "OFF (tap 'Student fare' on a route card for the 40% PRESTO discount)"}. Ontario's One Fare makes a connecting TTC leg free.`
       : "No fares yet — no routes have been calculated.",
     // GO does not publish seat/occupancy data through the feed this app uses, so
@@ -1686,7 +1768,7 @@ async function applyDestination(d) {
 async function geocodeAddress(addr) {
   try {
     const res = await fetch(
-      `${PHOTON_URL}?q=${encodeURIComponent(addr)}&limit=1&lat=43.65&lon=-79.38`,
+      `${PHOTON_URL}?q=${encodeURIComponent(addr)}&limit=1&lang=en${searchBiasParams()}`,
     );
     if (!res.ok) return null;
     const data = await res.json();

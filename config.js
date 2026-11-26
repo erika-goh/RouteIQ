@@ -1,7 +1,7 @@
 // Static app data: GO stations, travel modes, and the offline fallback
 // schedule. No secrets live here. The Gemini and Metrolinx keys stay
 // server-side in the /api/chat and /api/gotransit proxies (Vercel env vars).
-// Mapping is keyless (Leaflet + OSM/CARTO), so no map API key is needed.
+// Mapping is keyless (Leaflet + OpenStreetMap tiles), so no map API key is needed.
 // Live GO Transit data comes from the Metrolinx Open Data API via the
 // /api/gotransit proxy (see go-transit-api.js). GO_BUS_ROUTES below is only the
 // bundled offline fallback used when live data is unavailable.

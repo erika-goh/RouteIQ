@@ -157,7 +157,7 @@ const Navigation = (() => {
     }
 
     // Approaching the boarding stop.
-    if (route.station) {
+    if (route.station && !route.direct) {
       const dStop = here.distanceTo(L.latLng(route.station.lat, route.station.lng));
       if (dStop < NEAR_STOP_M && !atStation) {
         atStation = true;

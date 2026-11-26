@@ -15,7 +15,7 @@ An intelligent transit planning application for the Greater Toronto Area that us
 ## Tech Stack
 
 - **Frontend**: HTML5, CSS3, JavaScript (ES6+)
-- **Map**: Leaflet + CARTO/OpenStreetMap tiles — **free, no API key, no billing**
+- **Map**: Leaflet + OpenStreetMap tiles — **free, no API key, no billing**
 - **Routing**: OSRM (FOSSGIS public instances) — free, no key
 - **Address search**: Photon geocoder — free, no key
 - **AI**: Google Generative AI (Gemini) via a serverless proxy (`/api/chat`) — free tier
@@ -158,7 +158,7 @@ MIT License - Feel free to use and modify for your own projects
 
 Having issues? Check:
 - The map/routing/search need internet access to OpenStreetMap-based services
-  (unpkg for Leaflet, CARTO tiles, routing.openstreetmap.de, photon.komoot.io) —
+  (unpkg for Leaflet, tile.openstreetmap.org, routing.openstreetmap.de, photon.komoot.io) —
   no keys required
 - For real AI: **AI Gateway is enabled** for the project (Settings → AI Gateway),
   the deployment has a valid OIDC token (automatic on Vercel), and — locally —

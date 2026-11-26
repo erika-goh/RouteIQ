@@ -116,6 +116,7 @@ ${campuses}
 
 Rules:
 - Map any named GO station to the closest code above. Any other place/address => kind "custom" with value = the place text.
+- Trips OUTSIDE the GTA are supported too (e.g. San Francisco, New York, anywhere in the US): treat those places as kind "custom" and plan them normally — never say RouteIQ only covers Ontario. For those trips the app plans door-to-door (walk/bike/drive plus local transit like Muni or BART) instead of GO.
 - "my location" / "current location" / "here" => origin kind "current".
 - CLASS-TIME BACK-SOLVE: if the user gives a class/arrival time ("for my 10am lecture", "need to be at Mac by 2pm", "get me there by 9:30"), set "arrivalTime" to that time. "arrivalTime" must be "HH:MM" 24-hour, or null. Interpret bare "10am"=>"10:00", "2pm"=>"14:00".
 - Set "search" TRUE only when BOTH origin and destination are known; then "needMore" is false.

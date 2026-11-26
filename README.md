@@ -20,8 +20,12 @@ journey — all on a free, open mapping stack with **no billing account required
   times and service alerts. Cards show a **● Live** badge when live data is used.
 - **Ranked route options** — distinct options (nearest stations, or travel modes
   for a fixed station) ranked from shortest to longest travel time.
+- **Plan trips anywhere** — outside the GO network (San Francisco, anywhere in
+  the US, …) RouteIQ plans door-to-door instead: walk / bike / drive via OSRM
+  plus real local transit itineraries (Muni, BART, Caltrain, MTA, …) from
+  [Transitous](https://transitous.org), a free keyless GTFS trip planner.
 - **Route on the map** — the full journey is drawn in red on a dark map.
-- **Free, keyless mapping** — Leaflet + OpenStreetMap/CARTO tiles, OSRM routing,
+- **Free, keyless mapping** — Leaflet + OpenStreetMap tiles, OSRM routing,
   and the Photon geocoder. No Google Maps, no API key, no billing.
 - **Local persistence, no database** — trip stats (trips, minutes saved, CO₂,
   reroutes) and your sidebar width are stored in `localStorage`.
@@ -35,9 +39,10 @@ upstream services and read keys from the server environment:
 
 ```
 Browser (index.html + app.js)
-  ├── Leaflet + CARTO/OSM tiles        (no key)
+  ├── Leaflet + OpenStreetMap tiles    (no key)
   ├── OSRM routing (routing.openstreetmap.de)   (no key)
   ├── Photon geocoding (photon.komoot.io)       (no key)
+  ├── Transitous transit planner (api.transitous.org) (no key, trips outside GO)
   ├── /api/chat        → Vercel AI Gateway → Gemini   (OIDC auth, server-side)
   ├── /api/gotransit   → Metrolinx Open Data (GO_TRANSIT_API_KEY, server-side)
   └── /api/plan        → OpenTripPlanner (OTP_URL, optional — see otp/ROUTING.md)
@@ -51,7 +56,7 @@ the site stays current day to day with no maintenance.
 ## Tech stack
 
 - **Frontend:** vanilla HTML/CSS/JS (ES6+), Leaflet
-- **Map/routing/search:** OpenStreetMap + CARTO tiles, OSRM, Photon
+- **Map/routing/search:** OpenStreetMap tiles, OSRM, Photon
 - **Transit data:** Metrolinx Open Data (GO Transit) REST API
 - **AI:** Vercel AI Gateway + AI SDK (`ai` v6), routing to Gemini (`google/gemini-3.5-flash-lite`) with provider failover
 - **Hosting:** Vercel (static site + Node serverless functions)
@@ -96,6 +101,7 @@ RouteIQ/
 ├── index.html          # Layout
 ├── styles.css          # Sharp dark theme
 ├── app.js              # Map (Leaflet), routing (OSRM), agent field-control, UI
+├── direct-trip.js      # Door-to-door planning outside the GO network (Transitous)
 ├── gemini.js           # AI client: agent (JSON actions) + offline fallback
 ├── go-transit-api.js   # Metrolinx client (live departures + alerts) via proxy
 ├── config.js           # Stations + constants (no secrets)

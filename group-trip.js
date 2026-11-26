@@ -180,7 +180,13 @@ const GroupTrip = (() => {
       destPlace = { label: st.name, lat: st.lat, lng: st.lng };
       return destPlace;
     }
-    const g = await geocodeAddress(text.match(/,/) ? text : `${text}, Ontario`);
+    // Only pin bare names to Ontario when the group is actually around the GTA;
+    // elsewhere the search is already biased to where the map is.
+    const nearGo =
+      typeof isInGoArea !== "function" || (map && isInGoArea(map.getCenter()));
+    const g = await geocodeAddress(
+      text.match(/,/) || !nearGo ? text : `${text}, Ontario`,
+    );
     destPlace = g ? { label: g.label, lat: g.lat, lng: g.lng } : null;
     return destPlace;
   }
